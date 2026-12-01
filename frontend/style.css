@@ -201,6 +201,23 @@ body.comparing .flow { visibility: hidden; }
 .fr.edited { background: rgba(var(--accent-rgb), .10); }
 .fr.warn { box-shadow: 0 0 0 1.5px var(--warn); }
 
+/* ---------- Verlauf und einzelne Änderung zurücknehmen (D-068) */
+button.icon:disabled { opacity: .4; cursor: default; }
+ol.edits li { position: relative; padding-right: 40px; }
+ol.edits li .undo-one {
+  position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; padding: 0;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted);
+  font-size: 14px; line-height: 1;
+}
+ol.edits li .undo-one:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ---------- Ersatzschriften (D-067) */
+.fontlist { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; }
+.fontlist li { padding: 6px 0; border-top: 1px solid var(--line); }
+.fontlist li:first-child { border-top: 0; }
+.fontlist .arrow { color: var(--muted); margin: 0 4px; }
+.fontlist .n { color: var(--muted); font-size: 12px; }
+
 /* ---------- Dunkelmodus (in NUIREX über ?theme=dark bzw. Nachricht der Seite, D-066) */
 html[data-theme="dark"] {
   --bg: #1b1c20;          /* Anthrazit wie der Logo-Hintergrund */

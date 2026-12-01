@@ -37,6 +37,11 @@ const state = {
   flow: {},            // Textfluss-Ergebnis je Seite
   flowCover: new Set(),
   flowWarnings: {},
+  forced: new Set(),  // D-067: einheitlich ersetzte Schriften (xref)
+  undo: [],           // D-068: Verlauf – jeder Schritt = Liste {id, before, after}
+  redo: [],
+  editStart: null,    // Text einer Stelle beim Betreten des Feldes
+  unify: false,       // D-067: „Schrift vereinheitlichen“
 };
 
 /* ------------------------------------------------------------------ Hilfen */
@@ -148,6 +153,10 @@ async function openDocument(doc) {
   state.flow = {};
   state.flowCover = new Set();
   state.flowWarnings = {};
+  state.forced = new Set();
+  state.undo = [];
+  state.redo = [];
+  state.editStart = null;
   state.selected = null;
   busy("Schriften werden geladen …");
   await loadFonts();
@@ -162,6 +171,9 @@ async function openDocument(doc) {
   fitWidth();
   renderPages();
   refreshSidebar();
+  renderFontSummary([]);
+  updateHistoryButtons();
+  if (state.unify) scheduleReflow(0); // gewählte Vereinheitlichung gleich zeigen
 }
 
 async function switchOcrMode() {
@@ -193,7 +205,14 @@ async function loadFonts() {
 function chooseFont(span, text) {
   const f = span.font != null ? state.doc.fonts[span.font] : null;
   const needed = [...text].map((c) => c.codePointAt(0)).filter((c) => !WHITESPACE.has(c));
-  const fallback = `Arial, Helvetica, sans-serif`;
+  const serif = /times|georgia|garamond|cambria|serif|book|antiqua|palatino|caladea/i.test(f?.basefont || span.fontname || "");
+  const fallback = serif ? `"Times New Roman", Times, serif` : `Arial, Helvetica, sans-serif`;
+  // D-067: einheitlich ersetzte Schrift -> überall die Ersatzschrift (wie beim Export)
+  if (f && state.forced.has(String(span.font))) {
+    if (f.system && state.loadedFonts.has(f.system))
+      return { css: `"${fontFamily(f.system)}"`, synth: false, source: "unified", f };
+    return { css: fallback, synth: true, source: "unified", f };
+  }
   if (f) {
     const cov = state.coverage.get(String(span.font));
     const missing = needed.filter((c) => !cov.has(c));
@@ -308,12 +327,18 @@ function createSpan(span, page) {
   mark.addEventListener("click", () => el.focus());
 
   el.addEventListener("focus", () => {
+    state.editStart = { id: span.id, text: currentText(span.id) };
     select(span.id);
     mark.classList.add("active");
     // beim Tippen die Stelle einzeilig zeigen; der umbrochene Absatz erscheint nach dem Verlassen
     document.querySelectorAll(`.fr[data-span="${span.id}"]`).forEach((r) => r.classList.add("hidden"));
   });
   el.addEventListener("blur", () => {
+    // D-068: was beim Verlassen des Feldes anders ist als beim Betreten, wird ein Schritt im Verlauf
+    const start = state.editStart;
+    if (start && start.id === span.id && start.text !== currentText(span.id))
+      pushStep([{ id: span.id, before: start.text, after: currentText(span.id) }]);
+    state.editStart = null;
     mark.classList.remove("active");
     if (state.edits.size || state.flowCover.size) scheduleReflow(0);
   });
@@ -412,11 +437,12 @@ function scheduleReflow(delay = 350) {
 async function requestReflow() {
   const seq = ++reflowSeq;
   const edits = [...state.edits].map(([id, text]) => ({ id, text }));
-  let data = { pages: {} };
-  if (edits.length) {
+  let data = { pages: {}, fontSummary: [] };
+  if (edits.length || state.unify) {
     try {
       const res = await call(api("/reflow"), {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ edits }),
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ edits, unify: state.unify }),
       });
       if (!res.ok) return;
       data = await res.json();
@@ -424,12 +450,27 @@ async function requestReflow() {
   }
   if (seq !== reflowSeq) return; // inzwischen weitergetippt -> veraltetes Ergebnis verwerfen
   state.flow = data.pages;
+  state.forced = new Set((data.fontSummary || []).map((x) => x.font));
+  renderFontSummary(data.fontSummary || []);
   state.flowCover = new Set(Object.values(data.pages).flatMap((p) => p.cover));
   state.flowWarnings = Object.assign({}, ...Object.values(data.pages).map((p) => p.warnings));
   state.flowNotes = Object.assign({}, ...Object.values(data.pages).map((p) => p.notes || {}));
   renderFlow();
   for (const entry of state.spans.values()) layoutSpan(entry);
   refreshSidebar();
+}
+
+/** D-067: welche Originalschrift wird im ganzen Dokument durch welche Ersatzschrift ersetzt */
+function renderFontSummary(summary) {
+  const list = $("fontList");
+  list.innerHTML = "";
+  for (const x of summary) {
+    const li = document.createElement("li");
+    li.innerHTML = `${esc(x.original || "?")}<span class="arrow">→</span><strong>${esc(x.substitute)}</strong>
+      <div class="n">${x.count} Textstelle${x.count === 1 ? "" : "n"}</div>`;
+    list.append(li);
+  }
+  $("fontPanel").hidden = summary.length === 0;
 }
 
 function renderFlow() {
@@ -469,6 +510,11 @@ function renderFlow() {
       const m = measure(run.text, css);
       const size = run.size * z;
       r.style.left = `${run.x * z}px`;
+      // D-067: an Ort und Stelle gesetzte Ersatzschrift ggf. waagerecht gestaucht (wie im Export)
+      if (run.scaleX && run.scaleX < 0.999) {
+        r.style.transform = `scaleX(${run.scaleX})`;
+        r.style.transformOrigin = "0 0";
+      }
       r.style.top = `${run.baseline * z - ((size - (m.ascent + m.descent)) / 2 + m.ascent)}px`;
       r.title = "Klicken zum Bearbeiten";
       r.addEventListener("mousedown", (ev) => { ev.preventDefault(); entry && entry.el.focus(); });
@@ -515,6 +561,68 @@ function revert(id) {
   layoutSpan(entry);
   refreshSidebar();
   scheduleReflow(0);
+}
+
+/* ------------------------------------------------------------------ Verlauf (D-068) */
+
+function currentText(id) {
+  return state.edits.has(id) ? state.edits.get(id) : state.spans.get(id).span.text;
+}
+
+/** Text einer Stelle setzen (ohne Verlauf) – gleiche Wirkung wie Tippen. */
+function applyText(id, text) {
+  const entry = state.spans.get(id);
+  entry.el.textContent = text;
+  if (text === entry.span.text) state.edits.delete(id);
+  else state.edits.set(id, text);
+  layoutSpan(entry);
+}
+
+function pushStep(changes) {
+  if (!changes.length) return;
+  state.undo.push(changes);
+  if (state.undo.length > 200) state.undo.shift();
+  state.redo = [];
+  updateHistoryButtons();
+}
+
+function replay(changes, field) {
+  for (const c of changes) applyText(c.id, c[field]);
+  refreshSidebar();
+  scheduleReflow(0);
+}
+
+function undo() {
+  const step = state.undo.pop();
+  if (!step) return;
+  replay([...step].reverse(), "before");
+  state.redo.push(step);
+  updateHistoryButtons();
+  toast(step.length > 1 ? `${step.length} Änderungen rückgängig gemacht.` : "Rückgängig gemacht.");
+}
+
+function redo() {
+  const step = state.redo.pop();
+  if (!step) return;
+  replay(step, "after");
+  state.undo.push(step);
+  updateHistoryButtons();
+}
+
+/** Eine einzelne Änderung zurücknehmen (aus der Liste rechts) – als eigener Schritt. */
+function undoOne(id) {
+  const before = currentText(id);
+  const original = state.spans.get(id).span.text;
+  if (before === original) return;
+  applyText(id, original);
+  pushStep([{ id, before, after: original }]);
+  refreshSidebar();
+  scheduleReflow(0);
+}
+
+function updateHistoryButtons() {
+  $("undoBtn").disabled = state.undo.length === 0;
+  $("redoBtn").disabled = state.redo.length === 0;
 }
 
 function select(id) {
@@ -582,6 +690,13 @@ function refreshSidebar() {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
       el.focus();
     });
+    const back = document.createElement("button");
+    back.className = "undo-one";
+    back.textContent = "↶";
+    back.title = "Diese Änderung zurücknehmen";
+    back.setAttribute("aria-label", `Änderung auf Seite ${page.index + 1} zurücknehmen`);
+    back.addEventListener("click", (ev) => { ev.stopPropagation(); undoOne(id); });
+    li.append(back);
     list.append(li);
   }
   const n = state.edits.size;
@@ -636,10 +751,12 @@ async function download() {
     const res = await call(api("/export"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ edits }),
+      body: JSON.stringify({ edits, unify: state.unify }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Export fehlgeschlagen");
+    const replaced = (data.fontSummary || []).reduce((n, x) => n + x.count, 0);
+    if (replaced) toast(`${replaced} Textstellen stehen einheitlich in Ersatzschrift (${data.fontSummary.map((x) => `${x.original} → ${x.substitute}`).join(", ")}).`, "info", 8000);
     const base = (state.doc.name || "dokument.pdf").replace(/\.pdf$/i, "");
     const a = document.createElement("a");
     a.href = `${API_BASE}/${data.download}?name=${encodeURIComponent(`${base}_bearbeitet.pdf`)}&t=${Date.now()}`;
@@ -681,9 +798,22 @@ for (const btn of document.querySelectorAll("[data-view]")) {
     if (state.doc) { fitWidth(); layoutAll(); }
   });
 }
+$("unifyFonts").addEventListener("change", (e) => { state.unify = e.target.checked; scheduleReflow(0); });
 $("showFields").addEventListener("change", (e) => document.body.classList.toggle("show-fields", e.target.checked));
 $("resetAll").addEventListener("click", () => {
-  if (confirm("Alle Änderungen verwerfen?")) [...state.edits.keys()].forEach(revert);
+  if (!confirm("Alle Änderungen verwerfen? (Lässt sich mit Rückgängig wiederherstellen.)")) return;
+  const step = [...state.edits].map(([id, text]) => ({ id, before: text, after: state.spans.get(id).span.text }));
+  replay(step, "after");
+  pushStep(step); // als ein Schritt rückgängig zu machen
+});
+$("undoBtn").addEventListener("click", undo);
+$("redoBtn").addEventListener("click", redo);
+// Strg+Z / Strg+Y (bzw. ⌘) außerhalb eines Feldes; im Feld gilt das normale Rückgängig beim Tippen
+document.addEventListener("keydown", (e) => {
+  if (!state.doc || !(e.ctrlKey || e.metaKey) || e.target.isContentEditable) return;
+  const key = e.key.toLowerCase();
+  if (key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (key === "y" || (key === "z" && e.shiftKey)) { e.preventDefault(); redo(); }
 });
 
 const compare = $("compareBtn");

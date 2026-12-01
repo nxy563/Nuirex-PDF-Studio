@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 
 import pymupdf
@@ -16,6 +17,15 @@ from .scan import is_scanned
 PRODUCT = "Nuirex PDF Studio"  # Produktname, auch "erzeugendes Programm" in exportierten PDFs
 RENDER_ZOOM = 2.0  # 144 dpi für die Seitenvorschau
 WHITESPACE = {0x20, 0xA0, 0x09, 0x2009, 0x202F}
+# Art der Schrift für die Standard-Ersatzschrift, wenn keine passende Schrift installiert ist
+SERIF_HINT = re.compile(r"times|georgia|garamond|cambria|serif|book|antiqua|minion|palatino|caladea", re.I)
+MONO_HINT = re.compile(r"courier|mono|consol|typewriter", re.I)
+BUILTIN = {  # PDF-Standardschriften (immer verfügbar): Art -> (normal, fett, kursiv, fett kursiv)
+    "sans": ("helv", "hebo", "heit", "hebi"),
+    "serif": ("tiro", "tibo", "tiit", "tibi"),
+    "mono": ("cour", "cobo", "coit", "cobi"),
+}
+BUILTIN_NAME = {"sans": "Helvetica", "serif": "Times", "mono": "Courier"}
 
 
 def _rules(page: pymupdf.Page) -> tuple[list, list]:
@@ -221,17 +231,47 @@ def render_page(work: Path, pno: int, variant: str) -> Path:
 # --------------------------------------------------------------------------- Export
 
 class _FontPicker:
-    """Wählt pro Textstelle dieselbe Logik wie der Editor im Browser."""
+    """Wählt pro Textstelle dieselbe Logik wie der Editor im Browser.
 
-    def __init__(self, work: Path, layout: dict):
+    `forced`: Schriften (xref als Text), die im ganzen Dokument einheitlich durch ihre Ersatzschrift
+    gesetzt werden (D-067) – so stehen Original- und Ersatzschrift nie gemischt nebeneinander."""
+
+    def __init__(self, work: Path, layout: dict, forced: set[str] | frozenset[str] = frozenset()):
         self.work = work
         self.fonts = layout["fonts"]
+        self.forced = set(forced)
         self._cov = {k: set(v["coverage"]) for k, v in self.fonts.items()}
         self._page_fonts: dict[tuple[int, str], str] = {}
 
+    def _info(self, span: dict) -> dict | None:
+        return self.fonts.get(str(span["font"])) if span["font"] is not None else None
+
+    def kind(self, span: dict) -> str:
+        info = self._info(span)
+        name = (info["basefont"] if info else span.get("fontname")) or ""
+        return "mono" if MONO_HINT.search(name) else "serif" if SERIF_HINT.search(name) else "sans"
+
+    def needs_substitute(self, span: dict, text: str) -> bool:
+        """Kann der Text nicht mit der eingebetteten Originalschrift gesetzt werden?"""
+        info = self._info(span)
+        if not info:
+            return False  # Schrift unbekannt: ohnehin Standard-Ersatzschrift
+        needed = {ord(c) for c in text} - WHITESPACE
+        return not (info["embedded"] and needed <= self._cov[str(span["font"])])
+
+    def substitute_name(self, span: dict) -> str:
+        info = self._info(span)
+        if info and info["system"]:
+            return info["systemName"]
+        return BUILTIN_NAME[self.kind(span)]
+
     def pick(self, span: dict, text: str) -> tuple[str | None, str, str | None]:
         """-> (font_file | None, beschreibung, warnung | None)"""
-        info = self.fonts.get(str(span["font"])) if span["font"] is not None else None
+        info = self._info(span)
+        if info and str(span["font"]) in self.forced:
+            if info["system"]:
+                return info["system"], f"{info['systemName']} (einheitlich ersetzt)", None
+            return None, f"{BUILTIN_NAME[self.kind(span)]} (einheitlich ersetzt)", None
         needed = {ord(c) for c in text} - WHITESPACE
         if info:
             if info["embedded"] and needed <= self._cov[str(span["font"])]:
@@ -244,7 +284,8 @@ class _FontPicker:
                         f"Zeichen „{missing}“ fehlen in der eingebetteten Schrift {info['basefont']} "
                         f"und die Schrift ist nicht installiert.")
         name = info["basefont"] if info else span.get("fontname", "?")
-        return None, "Ersatzschrift Helvetica", f"Schrift {name} nicht verfügbar – Ersatzschrift verwendet."
+        builtin = BUILTIN_NAME[self.kind(span)]
+        return None, f"Ersatzschrift {builtin}", f"Schrift {name} nicht verfügbar – Ersatzschrift {builtin} verwendet."
 
     def width(self, span: dict, font_file: str | None, text: str, size: float) -> float:
         """Breite eines Textes in pt mit genau der Schrift, die auch eingesetzt wird."""
@@ -257,22 +298,55 @@ class _FontPicker:
             self._font_objs[key] = font
         return font.text_length(text, fontsize=size)
 
-    @staticmethod
-    def _builtin(span: dict) -> str:
-        return {(False, False): "helv", (True, False): "hebo",
-                (False, True): "heit", (True, True): "hebi"}[(bool(span["bold"]), bool(span["italic"]))]
+    def _builtin(self, span: dict) -> str:
+        normal, bold, italic, both = BUILTIN[self.kind(span)]
+        return {(False, False): normal, (True, False): bold,
+                (False, True): italic, (True, True): both}[(bool(span["bold"]), bool(span["italic"]))]
 
     def register(self, page: pymupdf.Page, font_file: str | None, span: dict) -> str:
         if font_file is None:
-            bold, italic = span["bold"], span["italic"]
-            return {(False, False): "helv", (True, False): "hebo",
-                    (False, True): "heit", (True, True): "hebi"}[(bold, italic)]
+            return self._builtin(span)
         key = (page.number, font_file)
         if key not in self._page_fonts:
             alias = "PE" + font_file.split(".")[0]
             page.insert_font(fontname=alias, fontbuffer=(self.work / "fonts" / font_file).read_bytes())
             self._page_fonts[key] = alias
         return self._page_fonts[key]
+
+
+def substituted_fonts(layout: dict, edits: list[dict], unify: bool = False) -> set[str]:
+    """Schriften, die im ganzen Dokument einheitlich ersetzt werden (D-067).
+
+    - immer: jede Schrift, für die eine Änderung nicht mit der eingebetteten Originalschrift
+      gesetzt werden kann (sonst stünden Original und Ersatz gemischt nebeneinander);
+    - mit `unify`: zusätzlich jede Schrift, für die eine passende Schrift installiert ist.
+      Schriften ohne Entsprechung (oft Logos in Sonderschriften) bleiben unangetastet."""
+    picker = _FontPicker(Path("."), layout)
+    spans = {s["id"]: s for p in layout["pages"] for s in p["spans"]}
+    forced: set[str] = set()
+    for e in edits:
+        span = spans.get(e.get("id"))
+        if span and span["editable"] and e["text"] != span["text"] and picker.needs_substitute(span, e["text"]):
+            forced.add(str(span["font"]))
+    if unify:
+        forced |= {k for k, v in layout["fonts"].items() if v.get("system")}
+    return forced
+
+
+def font_summary(layout: dict, forced: set[str]) -> list[dict]:
+    """Für die Anzeige: welche Originalschrift wird durch welche Ersatzschrift ersetzt, wie oft."""
+    picker = _FontPicker(Path("."), layout)
+    out: dict[str, dict] = {}
+    for page in layout["pages"]:
+        for span in page["spans"]:
+            key = str(span["font"])
+            if key not in forced or not span["editable"]:
+                continue
+            info = layout["fonts"].get(key) or {}
+            entry = out.setdefault(key, {"font": key, "original": info.get("basefont") or span.get("fontname"),
+                                         "substitute": picker.substitute_name(span), "count": 0})
+            entry["count"] += 1
+    return sorted(out.values(), key=lambda x: -x["count"])
 
 
 def _redact_rect(bbox: list[float]) -> pymupdf.Rect:
@@ -320,26 +394,66 @@ def _edits_by_page(layout: dict, edits: list[dict]) -> dict[int, dict[str, str]]
     return by_page
 
 
-def plan(work: Path, edits: list[dict]) -> dict[int, "reflow.Plan"]:
-    """Textfluss für alle geänderten Absätze berechnen (gleich für Vorschau und Export)."""
-    layout = load_layout(work)
-    picker = _FontPicker(work, layout)
-    return {pno: reflow.plan_page(layout["pages"][pno], page_edits, picker)
-            for pno, page_edits in _edits_by_page(layout, edits).items()}
+def _in_place_runs(page: dict, forced: set[str], picker: "_FontPicker", covered: set[str]) -> list[dict]:
+    """Unveränderte Stellen einer ersetzten Schrift an ihrer Originalposition neu setzen (D-067).
+
+    Kein Neuumbruch: Jede Stelle bleibt, wo sie war. Ist die Ersatzschrift breiter, wird die Stelle
+    waagerecht leicht gestaucht, damit sie exakt in ihren alten Platz passt (Layout bleibt stabil)."""
+    runs = []
+    for span in page["spans"]:
+        if not span["editable"] or span["id"] in covered or str(span["font"]) not in forced:
+            continue
+        text = span["text"]
+        font_file, _, _ = picker.pick(span, text)
+        width = picker.width(span, font_file, text, span["size"])
+        avail = span["bbox"][2] - span["bbox"][0]
+        scale_x = round(min(1.0, avail / width), 4) if width > 0 and avail > 0 else 1.0
+        runs.append({"span": span["id"], "text": text, "x": span["origin"][0], "baseline": span["origin"][1],
+                     "size": span["size"], "font": font_file, "color": span["color"],
+                     "bold": span["bold"], "italic": span["italic"], "scaleX": scale_x})
+    return runs
 
 
-def export(work: Path, edits: list[dict]) -> tuple[Path, list[str]]:
-    """Schreibt die Änderungen in eine Kopie des Original-PDFs. Unveränderte Stellen bleiben unangetastet."""
+def _plans(layout: dict, edits: list[dict], forced: set[str], picker: "_FontPicker") -> dict[int, "reflow.Plan"]:
+    """Textfluss für geänderte Absätze plus Neusatz an Ort und Stelle für ersetzte Schriften."""
+    plans = {pno: reflow.plan_page(layout["pages"][pno], page_edits, picker)
+             for pno, page_edits in _edits_by_page(layout, edits).items()}
+    if forced:
+        for page in layout["pages"]:
+            pno = page["index"]
+            covered = set(plans[pno].cover) if pno in plans else set()
+            extra = _in_place_runs(page, forced, picker, covered)
+            if extra:
+                pl = plans.setdefault(pno, reflow.Plan())
+                pl.cover.extend(r["span"] for r in extra)
+                pl.runs.extend(extra)
+    return plans
+
+
+def plan(work: Path, edits: list[dict], unify: bool = False) -> tuple[dict[int, "reflow.Plan"], list[dict]]:
+    """Textfluss für alle geänderten Absätze berechnen (gleich für Vorschau und Export).
+    Zweiter Wert: Zusammenfassung der einheitlich ersetzten Schriften."""
     layout = load_layout(work)
-    picker = _FontPicker(work, layout)
+    forced = substituted_fonts(layout, edits, unify)
+    picker = _FontPicker(work, layout, forced)
+    return _plans(layout, edits, forced, picker), font_summary(layout, forced)
+
+
+def export(work: Path, edits: list[dict], unify: bool = False) -> tuple[Path, list[str], list[dict]]:
+    """Schreibt die Änderungen in eine Kopie des Original-PDFs. Unveränderte Stellen bleiben unangetastet,
+    außer Text in einheitlich ersetzten Schriften (D-067)."""
+    layout = load_layout(work)
+    forced = substituted_fonts(layout, edits, unify)
+    picker = _FontPicker(work, layout, forced)
     warnings: list[str] = []
 
     doc = pymupdf.open(work / "original.pdf")
-    for pno, page_edits in _edits_by_page(layout, edits).items():
+    edits_by_page = _edits_by_page(layout, edits)
+    for pno, pl in _plans(layout, edits, forced, picker).items():
         page = doc[pno]
         page_layout = layout["pages"][pno]
+        page_edits = edits_by_page.get(pno, {})
         by_id = {s["id"]: s for s in page_layout["spans"]}
-        pl = reflow.plan_page(page_layout, page_edits, picker)
         cover = [by_id[i] for i in dict.fromkeys(pl.cover)]
         rects = [_redact_rect(s["bbox"]) for s in cover]
         cover_ids = {s["id"] for s in cover}
@@ -369,8 +483,12 @@ def export(work: Path, edits: list[dict]) -> tuple[Path, list[str]]:
             if warn:
                 warnings.append(f"Seite {pno + 1}: {warn}")
             alias = picker.register(page, run["font"], span)
-            page.insert_text((run["x"], run["baseline"]), run["text"], fontname=alias, fontsize=run["size"],
-                             color=_rgb_tuple(int(run["color"][1:], 16)))
+            point = pymupdf.Point(run["x"], run["baseline"])
+            scale_x = run.get("scaleX", 1.0)
+            # waagerecht gestaucht (Ersatzschrift breiter als das Original): Platz bleibt gleich
+            morph = (point, pymupdf.Matrix(scale_x, 1)) if scale_x < 0.999 else None
+            page.insert_text(point, run["text"], fontname=alias, fontsize=run["size"],
+                             color=_rgb_tuple(int(run["color"][1:], 16)), morph=morph)
         for span in restore:  # versehentlich mit entfernten Nachbartext unverändert wieder einsetzen
             font_file, _, _ = picker.pick(span, span["text"])
             alias = picker.register(page, font_file, span)
@@ -391,4 +509,4 @@ def export(work: Path, edits: list[dict]) -> tuple[Path, list[str]]:
     meta["modDate"] = pymupdf.get_pdf_now()
     doc.set_metadata(meta)
     doc.save(target, garbage=3, deflate=True)
-    return target, sorted(set(warnings))
+    return target, sorted(set(warnings)), font_summary(layout, forced)

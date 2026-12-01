@@ -254,22 +254,25 @@ class Edit(BaseModel):
 
 class ExportRequest(BaseModel):
     edits: list[Edit]
+    # D-067: zusätzlich alle Schriften mit passender Ersatzschrift einheitlich neu setzen
+    unify: bool = False
 
 
 @app.post("/api/documents/{doc_id}/export")
 def export(doc_id: str, req: ExportRequest, me: str = Depends(owner)) -> dict:
     work = _work(doc_id, me)
-    _, warnings = pdf_engine.export(work, [e.model_dump() for e in req.edits])
+    _, warnings, summary = pdf_engine.export(work, [e.model_dump() for e in req.edits], req.unify)
     # relativ zur API, damit die Oberfläche auch hinter dem NUIREX-Proxy funktioniert
-    return {"download": f"documents/{doc_id}/result.pdf", "warnings": warnings}
+    return {"download": f"documents/{doc_id}/result.pdf", "warnings": warnings, "fontSummary": summary}
 
 
 @app.post("/api/documents/{doc_id}/reflow")
 def reflow_preview(doc_id: str, req: ExportRequest, me: str = Depends(owner)) -> dict:
     """Textfluss-Vorschau: dieselbe Berechnung wie beim Export, nur ohne PDF zu schreiben."""
     work = _work(doc_id, me)
-    plans = pdf_engine.plan(work, [e.model_dump() for e in req.edits])
+    plans, summary = pdf_engine.plan(work, [e.model_dump() for e in req.edits], req.unify)
     return {
+        "fontSummary": summary,  # einheitlich ersetzte Schriften (D-067)
         "pages": {
             str(pno): {
                 "cover": list(dict.fromkeys(p.cover)),

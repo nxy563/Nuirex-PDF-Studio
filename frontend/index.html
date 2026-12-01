@@ -33,8 +33,15 @@
       <label class="toggle" title="Alle bearbeitbaren Textstellen umranden">
         <input type="checkbox" id="showFields"> Felder zeigen
       </label>
+      <label class="toggle" title="Jede Schrift, für die eine passende Ersatzschrift installiert ist, im ganzen Dokument einheitlich neu setzen. Schriften ohne Ersatz (z. B. Logos) bleiben.">
+        <input type="checkbox" id="unifyFonts"> Schrift vereinheitlichen
+      </label>
       <button class="ghost" id="compareBtn" hidden title="Gedrückt halten zeigt das unveränderte Original">Original vergleichen</button>
       <button class="ghost" id="ocrModeBtn" hidden title="Erkennungsmodus für gescannte Seiten wechseln"></button>
+      <div class="group" role="group" aria-label="Verlauf">
+        <button class="icon" id="undoBtn" title="Rückgängig (Strg+Z)" aria-label="Rückgängig" disabled>↶</button>
+        <button class="icon" id="redoBtn" title="Wiederholen (Strg+Y)" aria-label="Wiederholen" disabled>↷</button>
+      </div>
       <button class="ghost" id="openOther">Andere Datei</button>
       <button class="primary" id="downloadBtn" disabled>PDF herunterladen</button>
     </div>
@@ -67,6 +74,11 @@
           <h2>Zu prüfen <span class="count warn" id="reviewCount">0</span></h2>
           <p class="muted small">Unsicher erkannte Stellen. Links mit dem Scan vergleichen, ggf. korrigieren und abhaken.</p>
           <ol id="reviewList" class="edits review"></ol>
+        </div>
+        <div class="panel" id="fontPanel" hidden>
+          <h2>Ersatzschriften</h2>
+          <p class="muted small">Damit Original- und Ersatzschrift nie gemischt nebeneinanderstehen, wird jede betroffene Schrift im ganzen Dokument einheitlich ersetzt.</p>
+          <ul id="fontList" class="fontlist"></ul>
         </div>
         <div class="panel grow">
           <h2>Änderungen <span class="count" id="editCount">0</span></h2>
