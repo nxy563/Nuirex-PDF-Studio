@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nuirex PDF Studio</title>
+  <meta name="description" content="Nuirex PDF Studio – PDFs, Scans und Fotos in der Originalschrift bearbeiten.">
+  <meta name="theme-color" content="#1b6acb">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" title="Nuirex PDF Studio – Startseite">
+      <img src="brand/nuirex-mark-128.png" alt="">
+      <span class="words">
+        <span class="wordmark">NUIREX</span>
+        <span class="claim">PDF Studio</span>
+      </span>
+    </a>
+    <div class="docname" id="docName"></div>
+    <div class="tools" id="tools" hidden>
+      <div class="group">
+        <button class="icon" id="zoomOut" title="Verkleinern">−</button>
+        <span class="zoom" id="zoomLabel">100 %</span>
+        <button class="icon" id="zoomIn" title="Vergrößern">+</button>
+      </div>
+      <div class="segmented" role="group" aria-label="Ansicht">
+        <button data-view="split" class="on" title="Original links, Bearbeitung rechts">Nebeneinander</button>
+        <button data-view="single" title="Nur die bearbeitete Fassung">Nur Bearbeitung</button>
+      </div>
+      <label class="toggle" title="Alle bearbeitbaren Textstellen umranden">
+        <input type="checkbox" id="showFields"> Felder zeigen
+      </label>
+      <button class="ghost" id="compareBtn" hidden title="Gedrückt halten zeigt das unveränderte Original">Original vergleichen</button>
+      <button class="ghost" id="ocrModeBtn" hidden title="Erkennungsmodus für gescannte Seiten wechseln"></button>
+      <button class="ghost" id="openOther">Andere Datei</button>
+      <button class="primary" id="downloadBtn" disabled>PDF herunterladen</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="dropzone" id="dropzone">
+      <div class="dropcard">
+        <div class="hero">
+          <img src="brand/nuirex-mark.png" alt="Nuirex Logo">
+          <span class="wordmark">NUIREX</span>
+          <span class="claim">PDF Studio</span>
+        </div>
+        <svg class="upload-icon" width="36" height="36" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <h1>PDF oder Foto hierher ziehen</h1>
+        <p>oder <label class="link">Datei auswählen<input type="file" id="fileInput" accept="application/pdf,.pdf,image/jpeg,image/png,.jpg,.jpeg,.png" hidden></label></p>
+        <p class="hint">Text anklicken, ändern, fertig. Die Änderung erscheint in der Originalschrift, alles andere bleibt unverändert.<br>
+          Gescannte PDFs und Handyfotos werden automatisch entzerrt und lokal erkannt (keine Cloud).</p>
+      </div>
+    </section>
+
+    <section class="workspace" id="workspace" hidden>
+      <div class="viewer" id="viewer"></div>
+      <aside class="sidebar">
+        <div class="panel">
+          <h2>Ausgewählte Textstelle</h2>
+          <div id="spanInfo" class="muted">Klicken Sie auf einen Text im Dokument.</div>
+        </div>
+        <div class="panel" id="reviewPanel" hidden>
+          <h2>Zu prüfen <span class="count warn" id="reviewCount">0</span></h2>
+          <p class="muted small">Unsicher erkannte Stellen. Links mit dem Scan vergleichen, ggf. korrigieren und abhaken.</p>
+          <ol id="reviewList" class="edits review"></ol>
+        </div>
+        <div class="panel grow">
+          <h2>Änderungen <span class="count" id="editCount">0</span></h2>
+          <ol id="editList" class="edits"></ol>
+          <div id="noEdits" class="muted">Noch keine Änderungen.</div>
+          <button class="ghost small" id="resetAll" hidden>Alle Änderungen verwerfen</button>
+        </div>
+      </aside>
+    </section>
+
+    <div class="modal" id="ocrDialog" hidden>
+      <div class="dialog" role="dialog" aria-labelledby="ocrTitle">
+        <h2 id="ocrTitle">Gescanntes Dokument erkannt</h2>
+        <p class="muted" id="ocrIntro">Der Text ist nur ein Bild. Er wird jetzt lokal erkannt, die Seite entzerrt und die Schrift bestimmt. Wie soll das Ergebnis aussehen?</p>
+        <div class="choices">
+          <button class="choice" data-mode="keep">
+            <strong>Original bewahren</strong>
+            <span>Die Seite bleibt das Original-Scanbild. Nur Stellen, die Sie ändern, werden in der erkannten Schrift neu gesetzt.</span>
+            <em>Empfohlen für offizielle Dokumente und wichtige Zahlen</em>
+          </button>
+          <button class="choice" data-mode="rebuild">
+            <strong>Komplett neu aufbauen</strong>
+            <span>Aller Text wird als echter Text in einheitlicher Schrift neu gesetzt. Hintergrund, Linien, Logos und Unterschriften bleiben erhalten.</span>
+            <em>Sauberes, durchgehend bearbeitbares Dokument. Erkannten Text bitte prüfen.</em>
+          </button>
+        </div>
+        <button class="ghost small" id="ocrCancel">Ohne Texterkennung öffnen</button>
+      </div>
+    </div>
+
+    <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyText">Dokument wird analysiert …</span></div>
+  </main>
+
+  <div class="toasts" id="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>
